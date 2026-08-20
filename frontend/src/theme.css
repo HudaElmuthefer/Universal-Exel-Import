@@ -1,0 +1,104 @@
+:root[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #121a2e;
+  --surface-2: #1a2540;
+  --text: #f5f7fb;
+  --text-secondary: #9aabc9;
+  --border: #23305a;
+  --primary: #2563eb;
+  --cyan: #22d3ee;
+  --purple: #8b5cf6;
+  --success-bg: #113a2a;
+  --success-text: #4ade80;
+  --error-bg: #3a1420;
+  --error-text: #f87171;
+  --warn-bg: #3a2f10;
+  --warn-text: #facc15;
+  --shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 12px 40px -8px rgba(0, 0, 0, 0.45);
+  --topbar-bg: rgba(11, 17, 32, 0.82);
+  --topbar-border: rgba(35, 48, 90, 0.7);
+  --topbar-shadow: 0 1px 0 rgba(255, 255, 255, 0.04);
+  --footer-bg: rgba(11, 17, 32, 0.92);
+  --banner-bg: #0b1120;
+  --chat-user-bg: #2563eb;
+  --chat-agent-bg: #1a2540;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --badge-green-bg: #14532d;
+  --badge-green-text: #86efac;
+  --badge-green-border: #22c55e66;
+  --badge-yellow-bg: #713f12;
+  --badge-yellow-text: #fde047;
+  --badge-yellow-border: #eab30866;
+  --badge-red-bg: #7f1d1d;
+  --badge-red-text: #fca5a5;
+  --badge-red-border: #ef444466;
+  --badge-smart-bg: #1e3a5f;
+  --badge-smart-text: #7dd3fc;
+  --badge-smart-border: #38bdf866;
+}
+
+
+:root[data-theme="light"] {
+  --bg: #cfc2ee;
+  --surface: #d8cef2;
+  --surface-2: #c7b7ea;
+  --text: #281d4d;
+  --text-secondary: #5d4d82;
+  --border: #9f86cf;
+  --primary: #7451c9;
+  --cyan: #5d8fc9;
+  --purple: #8a5ed1;
+  --success-bg: #c4dfd4;
+  --success-text: #245f50;
+  --error-bg: #dfbfd3;
+  --error-text: #8a365c;
+  --warn-bg: #cbb9eb;
+  --warn-text: #5b3f9d;
+  --shadow: 0 8px 26px -7px rgba(72,45,126,.26), 0 0 22px rgba(150,102,221,.16);
+  --shadow-sm: 0 4px 12px -4px rgba(72,45,126,.22), 0 0 12px rgba(151,105,220,.12);
+  --shadow-lg: 0 18px 44px -10px rgba(68,42,121,.30), 0 0 34px rgba(155,105,224,.18);
+  --topbar-bg: linear-gradient(135deg, rgba(216,206,242,.97), rgba(190,173,231,.97));
+  --topbar-border: #967cc8;
+  --topbar-shadow: 0 5px 20px rgba(76,48,132,.18), 0 0 18px rgba(153,102,220,.10);
+  --footer-bg: linear-gradient(135deg, rgba(203,190,235,.97), rgba(181,161,224,.97));
+  --banner-bg: #2d2149;
+  --chat-user-bg: linear-gradient(135deg, #7957ce, #9a6bd7);
+  --chat-agent-bg: linear-gradient(135deg, #d9cff2, #c8b9ea);
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 32px;
+  --badge-green-bg: #bfddd2; --badge-green-text: #245f50; --badge-green-border: #77ad9e;
+  --badge-yellow-bg: #c9b8e9; --badge-yellow-text: #593d98; --badge-yellow-border: #987dc8;
+  --badge-red-bg: #dfbfd2; --badge-red-text: #843858; --badge-red-border: #bd829e;
+  --badge-smart-bg: #c6c6ec; --badge-smart-text: #4b4b99; --badge-smart-border: #8e89c7;
+}
+
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+a {
+  color: var(--primary);
+}
+
+:root[data-theme="light"] body {
+  background:
+    radial-gradient(circle at 82% 8%, rgba(172,112,226,.30), transparent 34%),
+    radial-gradient(circle at 10% 70%, rgba(106,126,211,.20), transparent 36%),
+    linear-gradient(145deg, #d7ccf1 0%, #cbbbea 48%, #bca9df 100%);
+  background-attachment: fixed;
+}

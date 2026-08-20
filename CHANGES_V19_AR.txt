@@ -1,0 +1,8 @@
+V19 - Gemini Model Fix
+
+- توحيد نموذج Gemini في الدردشة ومطابقة الجداول على gemini-3.6-flash.
+- إزالة أي fallback إلى gemini-2.5-flash.
+- تثبيت GEMINI_CHAT_MODEL=gemini-3.6-flash في .env و .env.example.
+- إزالة temperature من طلب Full Schema Chat Agent للتوافق مع النماذج الحديثة.
+- يبقى API Key مدخلاً من داخل التطبيق ويقرأ من storage/app/gemini.key.
+- الإبقاء على مهلة 30 ثانية وباقي تعديلات V18 والبنر.
