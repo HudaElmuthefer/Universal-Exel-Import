@@ -66,7 +66,74 @@ $phpExe = Join-Path $xamppRoot "php\php.exe"
 $mysqldExe = Join-Path $xamppRoot "mysql\bin\mysqld.exe"
 $mysqlExe = Join-Path $xamppRoot "mysql\bin\mysql.exe"
 $myIni = Join-Path $xamppRoot "mysql\bin\my.ini"
-Write-Host "Using PHP: $phpExe"
+
+# This project (Laravel 12) requires PHP >= 8.2 with the pdo_mysql
+# extension, but XAMPP installs commonly ship an older bundled PHP (e.g.
+# 8.0.x) used only for Apache/MySQL tooling, and that PHP's pdo_mysql
+# extension may itself be disabled in php.ini. Either problem makes
+# artisan/composer fail instantly (the server-start window is hidden, so
+# this was previously invisible) and the backend never starts, so the
+# frontend just shows "Failed to fetch". Detect both problems and use a
+# working PHP CLI if one is available, while still using XAMPP only for
+# MySQL.
+function Get-PhpVersion([string]$exe) {
+    try {
+        $out = & $exe -r "echo PHP_VERSION;" 2>$null
+        return [version]($out -replace '[^\d.].*$', '')
+    } catch {
+        return $null
+    }
+}
+
+function Test-PhpHasExtension([string]$exe, [string]$extension) {
+    try {
+        $modules = & $exe -m 2>$null
+        return ($modules -contains $extension)
+    } catch {
+        return $false
+    }
+}
+
+$MinPhpVersion = [version]"8.2.0"
+$RequiredExtension = "pdo_mysql"
+$phpVersion = Get-PhpVersion $phpExe
+$phpOk = $phpVersion -and $phpVersion -ge $MinPhpVersion -and (Test-PhpHasExtension $phpExe $RequiredExtension)
+
+if (-not $phpOk) {
+    Write-Step "XAMPP's PHP ($phpVersion) is unsuitable (needs >= $MinPhpVersion and the $RequiredExtension extension). Looking for a working PHP CLI..."
+    # Real php.exe binaries first -- a `php` found on PATH is often a version-
+    # manager shim (.bat/.cmd, e.g. Laravel Herd) that Start-Process cannot
+    # reliably launch with output redirection, and whose active PHP version
+    # may not be the one actually configured with the extensions this app
+    # needs. Only fall back to PATH if no real .exe is usable.
+    $candidates = @(
+        Get-ChildItem -Path "C:\" -Filter "php.exe" -Depth 1 -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notlike "*\xampp\*" } |
+            ForEach-Object { $_.FullName }
+    )
+    if (Get-Command php -ErrorAction SilentlyContinue) {
+        $candidates += (Get-Command php).Source
+    }
+
+    $found = $null
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        $v = Get-PhpVersion $candidate
+        if ($v -and $v -ge $MinPhpVersion -and (Test-PhpHasExtension $candidate $RequiredExtension)) {
+            $found = $candidate
+            break
+        }
+    }
+
+    if ($found) {
+        $phpExe = $found
+        Write-Host "Using working PHP instead: $phpExe ($(Get-PhpVersion $phpExe))" -ForegroundColor Yellow
+    } else {
+        Write-Host "No PHP >= $MinPhpVersion with the $RequiredExtension extension was found on this machine. Install/enable one (e.g. https://windows.php.net/download, then uncomment extension=$RequiredExtension in its php.ini) and re-run run.bat." -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host "Using PHP: $phpExe ($phpVersion)"
+}
 
 # --- 2. MySQL server running? -----------------------------------------------
 Write-Step "Checking MySQL server on port $MySqlPort..."
@@ -174,6 +241,11 @@ Write-Step "Clearing Laravel cached configuration..."
 
 Write-Step "Running database migrations + seed..."
 & $phpExe artisan migrate --seed --force
+if ($LASTEXITCODE -ne 0) {
+    Pop-Location
+    Write-Host "Database migration failed (exit code $LASTEXITCODE). Fix the error above -- most likely the DB connection settings in backend\.env -- and re-run run.bat." -ForegroundColor Red
+    exit 1
+}
 Pop-Location
 
 # --- 7. Frontend setup ---------------------------------------------------------
@@ -205,10 +277,25 @@ if ($pythonCmd[0] -eq "py") {
 }
 
 Write-Step "Starting backend (Laravel) on port $BackendPort..."
+# The server used to run fully hidden with its output discarded, so a crash
+# right after launch (wrong PHP, bad DB config, port already in use, ...)
+# was invisible -- the window would just vanish and the frontend would show
+# a generic "Failed to fetch" with no clue why. Logging stdout+stderr to a
+# real file under storage/logs makes that diagnosable.
+$ServeLogDir = Join-Path $BackendDir "storage\logs"
+New-Item -ItemType Directory -Force -Path $ServeLogDir | Out-Null
+$ServeLog = Join-Path $ServeLogDir "serve.log"
+$ServeErrLog = Join-Path $ServeLogDir "serve-error.log"
+# Start-Process's own -RedirectStandardOutput/-RedirectStandardError avoid
+# the fragile quoted "cmd /c ... > file 2>&1" string (which silently failed
+# to even launch when $phpExe was a .bat shim rather than a real .exe) and
+# work directly against $phpExe without going through a shell at all.
 Start-Process -FilePath $phpExe `
     -ArgumentList @("artisan", "serve", "--host=127.0.0.1", "--port=$BackendPort") `
     -WorkingDirectory $BackendDir `
-    -WindowStyle Hidden
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $ServeLog `
+    -RedirectStandardError $ServeErrLog
 
 Write-Step "Starting frontend (Vite dev server) with Hot Reload..."
 # تشغيل Vite بوضع تفاعلي مرئي يضمن ميزة التحديث التلقائي الفوري (HMR) عند حفظ الملفات
@@ -216,7 +303,37 @@ Start-Process -FilePath "cmd.exe" `
     -ArgumentList @("/k", "npm", "run", "dev", "--", "--port", "$FrontendPort", "--host", "127.0.0.1", "--force") `
     -WorkingDirectory $FrontendDir
 
-Start-Sleep -Seconds 4
+# Wait for the backend to actually answer before opening the browser, instead
+# of a fixed sleep that races a slow first boot and opens the login page onto
+# a server that isn't listening yet.
+Write-Step "Waiting for backend to respond on /api/health..."
+$HealthUrl = "http://127.0.0.1:$BackendPort/api/health"
+$BackendReady = $false
+$MaxWaitSeconds = 30
+for ($waited = 0; $waited -lt $MaxWaitSeconds; $waited++) {
+    try {
+        $resp = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 2
+        if ($resp.StatusCode -eq 200) { $BackendReady = $true; break }
+    } catch {
+        Start-Sleep -Seconds 1
+    }
+}
+
+if ($BackendReady) {
+    Write-Host "Backend is up: $HealthUrl" -ForegroundColor Green
+} else {
+    Write-Host "Backend did not respond on $HealthUrl after ${MaxWaitSeconds}s." -ForegroundColor Red
+    Write-Host "Check the server logs for the real error: $ServeLog and $ServeErrLog" -ForegroundColor Red
+    if (Test-Path $ServeErrLog) {
+        Write-Host "---- last lines of serve-error.log ----" -ForegroundColor Red
+        Get-Content $ServeErrLog -Tail 20 | Write-Host
+    }
+    if (Test-Path $ServeLog) {
+        Write-Host "---- last lines of serve.log ----" -ForegroundColor Red
+        Get-Content $ServeLog -Tail 20 | Write-Host
+    }
+}
+
 Write-Step "Opening browser..."
 Start-Process "http://127.0.0.1:$FrontendPort/login"
 

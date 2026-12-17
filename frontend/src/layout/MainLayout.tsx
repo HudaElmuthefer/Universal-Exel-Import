@@ -1,13 +1,13 @@
 import { Outlet } from "react-router-dom";
 import TopBar from "./TopBar";
-import GlobalBanner from "./GlobalBanner";
+import PageNav from "./PageNav";
 import FixedCopyrightBar from "./FixedCopyrightBar";
 
 export default function MainLayout() {
   return (
     <div className="app-shell">
       <TopBar />
-      <GlobalBanner />
+      <PageNav />
       <main className="main-content">
         <Outlet />
       </main>

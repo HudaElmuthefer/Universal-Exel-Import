@@ -41,6 +41,9 @@
   --badge-smart-bg: #1e3a5f;
   --badge-smart-text: #7dd3fc;
   --badge-smart-border: #38bdf866;
+  /* Translucent "glass" card surface used app-wide for a calmer, unified look. */
+  --glass-bg: color-mix(in srgb, var(--surface) 72%, transparent);
+  --glass-border: color-mix(in srgb, var(--border) 65%, transparent);
 }
 
 
@@ -75,6 +78,8 @@
   --badge-yellow-bg: #c9b8e9; --badge-yellow-text: #593d98; --badge-yellow-border: #987dc8;
   --badge-red-bg: #dfbfd2; --badge-red-text: #843858; --badge-red-border: #bd829e;
   --badge-smart-bg: #c6c6ec; --badge-smart-text: #4b4b99; --badge-smart-border: #8e89c7;
+  --glass-bg: color-mix(in srgb, var(--surface) 75%, transparent);
+  --glass-border: color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 

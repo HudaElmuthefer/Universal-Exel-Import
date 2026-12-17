@@ -16,6 +16,9 @@ class ImportDuplicateService
         'PersonID', 'StaffID', 'NationalID', 'CardNo', 'Code',
     ];
 
+    /** Target field names (case-insensitive) that look like a full-name column. */
+    private const NAME_FIELD_PATTERN = '/^(full[_ ]?name|name|emp(loyee)?[_ ]?name|person[_ ]?name|الاسم([_ ]الكامل)?|اسم)$/iu';
+
     /**
      * @param array<string, string|null> $mappedFields
      * @param string[] $primaryKeys
@@ -55,6 +58,53 @@ class ImportDuplicateService
         foreach (array_keys($mappedFields) as $field) {
             if (preg_match('/(emp|employee|staff|person).*id$/i', $field) === 1 && $this->hasValue($mappedFields[$field])) {
                 return [$field => (string) $mappedFields[$field]];
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Explicit, user-chosen key columns (set in the column-mapping step),
+     * e.g. employee number or national ID. Takes priority over everything
+     * else because the user told us it's more precise than the name -- but
+     * only once every one of the chosen fields actually has a value on this
+     * row, otherwise we fall back to the next strategy.
+     *
+     * @param array<string, string|null> $mappedFields
+     * @param string[] $matchKeyFields
+     * @return array<string, string>
+     */
+    public function resolveExplicitKeyColumns(array $mappedFields, array $matchKeyFields): array
+    {
+        if ($matchKeyFields === []) {
+            return [];
+        }
+
+        return $this->columnsWithValues($mappedFields, $matchKeyFields);
+    }
+
+    /**
+     * Which target field(s) represent the "full name" for matching
+     * purposes. An explicit list (from the mapping step UI) always wins --
+     * this is also how a name split across several columns (first/father/
+     * grandfather) is declared, by passing all of them in order. With no
+     * explicit list, fall back to a single field whose name looks like a
+     * name column.
+     *
+     * @param string[] $targetFieldNames
+     * @param string[] $explicitNameMatchFields
+     * @return string[]
+     */
+    public function detectNameMatchFields(array $targetFieldNames, array $explicitNameMatchFields): array
+    {
+        if ($explicitNameMatchFields !== []) {
+            return array_values(array_intersect($explicitNameMatchFields, $targetFieldNames));
+        }
+
+        foreach ($targetFieldNames as $field) {
+            if (preg_match(self::NAME_FIELD_PATTERN, $field) === 1) {
+                return [$field];
             }
         }
 

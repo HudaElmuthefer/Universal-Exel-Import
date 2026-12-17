@@ -1,22 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../context/ThemeContext";
 import { useLanguage } from "../context/LanguageContext";
 import { api, clearToken, getUser, setUser } from "../api/client";
+import { isSoundEnabled, setSoundEnabled } from "../utils/agentSounds";
 
 interface MeResponse {
   id: number;
   name: string;
   email: string;
 }
-
-const NAV_ITEMS = [
-  { to: "/", labelKey: "home", end: true },
-  { to: "/systems", labelKey: "chooseSystem", end: false },
-  { to: "/import", labelKey: "excelImport", end: false },
-  { to: "/ask", labelKey: "askData", end: false },
-  { to: "/permissions", labelKey: "permissions", end: false },
-] as const;
 
 function BrandMark() {
   return (
@@ -54,6 +47,13 @@ export default function TopBar() {
   const { lang, toggleLang, t } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [soundOn, setSoundOn] = useState(isSoundEnabled());
+
+  function handleToggleSound() {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+  }
 
   const cachedUser = getUser();
   const [userName, setUserName] = useState(cachedUser?.name ?? "");
@@ -103,19 +103,6 @@ export default function TopBar() {
           </div>
         </button>
 
-        <nav className="top-bar-nav" aria-label={t("nav.mainNav")}>
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) => `top-bar-nav-link${isActive ? " active" : ""}`}
-            >
-              {t(item.labelKey)}
-            </NavLink>
-          ))}
-        </nav>
-
         <div className="top-bar-actions">
           <button
             type="button"
@@ -134,6 +121,15 @@ export default function TopBar() {
             aria-label={theme === "dark" ? t("nav.lightMode") : t("nav.darkMode")}
           >
             {theme === "dark" ? "☀️" : "🌙"}
+          </button>
+          <button
+            type="button"
+            className="top-bar-action-btn top-bar-action-btn--icon"
+            onClick={handleToggleSound}
+            title={soundOn ? t("nav.muteSounds") : t("nav.unmuteSounds")}
+            aria-label={soundOn ? t("nav.muteSounds") : t("nav.unmuteSounds")}
+          >
+            {soundOn ? "🔊" : "🔇"}
           </button>
 
           <div className="top-bar-profile" ref={menuRef}>

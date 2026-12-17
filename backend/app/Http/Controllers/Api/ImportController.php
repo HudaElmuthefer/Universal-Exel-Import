@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\TargetSystem;
 use App\Services\ConnectorFactory;
+use App\Services\Import\ArabicTextNormalizer;
 use App\Services\Import\DataQualityService;
 use App\Services\Import\ImportDuplicateService;
 use App\Services\Mapping\ArabicNameSplitService;
@@ -500,7 +501,10 @@ class ImportController extends Controller
         $validated = $this->validatePreviewInput($request);
         [$rows, $connector, $primaryKeys, $allFields] = $this->buildRows($validated, [], $quality);
 
-        $summary = ['new' => 0, 'duplicate' => 0, 'error' => 0, 'quality_warning' => 0, 'merge' => 0, 'conflict' => 0];
+        $summary = [
+            'new' => 0, 'duplicate' => 0, 'error' => 0, 'quality_warning' => 0,
+            'merge' => 0, 'conflict' => 0, 'needs_decision' => 0,
+        ];
         foreach ($rows as $row) {
             $key = $row['status'];
             if (! isset($summary[$key])) {
@@ -533,11 +537,21 @@ class ImportController extends Controller
             'approved_cleanups.*.row_index' => ['required', 'integer'],
             'approved_cleanups.*.field' => ['required', 'string'],
             'approved_cleanups.*.value' => ['required', 'string'],
+            // Per-row choice for a 'conflict' or 'needs_decision' row: skip
+            // it, create a brand-new record anyway, or complete one specific
+            // matching record (merge_target must equal one of that row's
+            // match_candidates[].match_key -- validated below, not trusted
+            // blindly from the client).
+            'row_decisions' => ['nullable', 'array'],
+            'row_decisions.*.row_index' => ['required', 'integer'],
+            'row_decisions.*.action' => ['required', 'in:skip,create_new,merge'],
+            'row_decisions.*.merge_target' => ['nullable', 'array'],
         ]);
         $selectedRows = $request->input('selected_rows');
         $selectedRows = is_array($selectedRows) ? array_flip($selectedRows) : null;
 
         $cleanups = $this->indexCleanups($request->input('approved_cleanups', []));
+        $rowDecisions = $this->indexRowDecisions($request->input('row_decisions', []));
 
         [$rows, $connector, $primaryKeys] = $this->buildRows($validated, $cleanups, $quality);
 
@@ -548,6 +562,8 @@ class ImportController extends Controller
         $skippedDuplicates = 0;
         $skippedConflicts = 0;
         $errors = [];
+        /** @var array<int, array{row_index:int, match_key:array<string,string>, fields:array<string,string>}> */
+        $fieldChanges = []; // field-level merge audit trail, written once the transaction commits
 
         $connector->beginTransaction();
         try {
@@ -561,10 +577,60 @@ class ImportController extends Controller
                     $skippedDuplicates++;
                     continue;
                 }
-                if ($row['status'] === 'conflict') {
-                    $skippedConflicts++;
+
+                if (in_array($row['status'], ['conflict', 'needs_decision'], true)) {
+                    $decision = $rowDecisions[$row['row_index']] ?? ['action' => 'skip'];
+
+                    if ($decision['action'] === 'skip') {
+                        $skippedConflicts++;
+                        continue;
+                    }
+
+                    if ($decision['action'] === 'create_new') {
+                        try {
+                            $insertData = array_filter(
+                                $row['mapped_fields'],
+                                fn ($value) => $value !== null && trim((string) $value) !== ''
+                            );
+                            $connector->insertRecord($validated['table'], $insertData);
+                            $created++;
+                        } catch (\Throwable $e) {
+                            $failed++;
+                            $errors[] = ['row_index' => $row['row_index'], 'message' => $e->getMessage()];
+                        }
+                        continue;
+                    }
+
+                    // action === 'merge'
+                    $candidate = $this->findCandidateByMatchKey($row['match_candidates'] ?? [], $decision['merge_target'] ?? null);
+                    if ($candidate === null) {
+                        $failed++;
+                        $errors[] = ['row_index' => $row['row_index'], 'message' => 'الهدف المختار للإكمال غير صالح لهذا الصف'];
+                        continue;
+                    }
+                    try {
+                        $updateData = array_filter(
+                            $row['mapped_fields'],
+                            fn ($value) => $value !== null && trim((string) $value) !== ''
+                        );
+                        $result = $connector->updateRecord($validated['table'], $updateData, $candidate['match_key']);
+                        if (($result['affected'] ?? 0) > 0) {
+                            $updated++;
+                            $fieldChanges[] = [
+                                'row_index' => $row['row_index'],
+                                'match_key' => $candidate['match_key'],
+                                'fields' => array_diff_key($result, ['affected' => null]),
+                            ];
+                        } else {
+                            $skippedDuplicates++;
+                        }
+                    } catch (\Throwable $e) {
+                        $failed++;
+                        $errors[] = ['row_index' => $row['row_index'], 'message' => $e->getMessage()];
+                    }
                     continue;
                 }
+
                 if (! in_array($row['status'], ['new', 'quality_warning', 'merge'], true)) {
                     continue;
                 }
@@ -584,6 +650,11 @@ class ImportController extends Controller
                         $result = $connector->updateRecord($validated['table'], $updateFields, $lookupColumns);
                         if (($result['affected'] ?? 0) > 0) {
                             $updated++;
+                            $fieldChanges[] = [
+                                'row_index' => $row['row_index'],
+                                'match_key' => $lookupColumns,
+                                'fields' => array_diff_key($result, ['affected' => null]),
+                            ];
                         } else {
                             $skippedDuplicates++;
                         }
@@ -623,6 +694,20 @@ class ImportController extends Controller
                 'message_key' => 'import.rollback_failed',
                 'message_params' => ['error' => $e->getMessage()],
             ], 500);
+        }
+
+        foreach ($fieldChanges as $change) {
+            AuditLog::create([
+                'user_id' => $request->user()->id,
+                'target_system_id' => $validated['target_system_id'],
+                'action' => 'import.row_merged',
+                'context' => [
+                    'table' => $validated['table'],
+                    'row_index' => $change['row_index'],
+                    'match_key' => $change['match_key'],
+                    'fields' => $change['fields'],
+                ],
+            ]);
         }
 
         AuditLog::create([
@@ -672,6 +757,45 @@ class ImportController extends Controller
         ]);
     }
 
+    /** @return array<string, array{action:string,merge_target:?array<string,string>}> */
+    private function indexRowDecisions(array $decisions): array
+    {
+        $indexed = [];
+        foreach ($decisions as $item) {
+            $indexed[$item['row_index']] = [
+                'action' => $item['action'],
+                'merge_target' => $item['merge_target'] ?? null,
+            ];
+        }
+
+        return $indexed;
+    }
+
+    /**
+     * @param array<int, array{match_key: array<string,string>, existing_fields: ?array}> $candidates
+     * @param array<string,string>|null $target
+     * @return array{match_key: array<string,string>, existing_fields: ?array}|null
+     */
+    private function findCandidateByMatchKey(array $candidates, ?array $target): ?array
+    {
+        if ($target === null || $target === []) {
+            return null;
+        }
+
+        foreach ($candidates as $candidate) {
+            $key = $candidate['match_key'] ?? [];
+            if ($key === []) {
+                continue;
+            }
+            $diff = array_diff_assoc($key, $target) + array_diff_assoc($target, $key);
+            if ($diff === []) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     private function validatePreviewInput(Request $request): array
     {
         return $request->validate([
@@ -682,6 +806,16 @@ class ImportController extends Controller
             'sheet_index' => ['nullable', 'integer', 'min:0'],
             'header_row' => ['required', 'integer'],
             'mapping' => ['required', 'array'],
+            // User-chosen identity columns from the mapping step (e.g. employee
+            // number, national ID) -- tried before name matching because an
+            // explicit ID is more precise than a name.
+            'match_key_fields' => ['nullable', 'array'],
+            'match_key_fields.*' => ['string'],
+            // Target field(s) that represent the "full name" for matching.
+            // More than one means the name is split across columns (e.g.
+            // first/father/grandfather) -- they are joined in order.
+            'name_match_fields' => ['nullable', 'array'],
+            'name_match_fields.*' => ['string'],
         ]);
     }
 
@@ -693,11 +827,30 @@ class ImportController extends Controller
         foreach ($allFields as $field) {
             $fieldsByName[$field['name']] = $field;
         }
-        $requiredFields = array_filter($allFields, fn ($f) => ! $f['nullable']);
         $primaryKeys = $connector->getPrimaryKeys($validated['table']);
+        // A primary key is reported NOT NULL by every driver (it's the row
+        // identity) but is never something the Excel file is expected to
+        // supply for a new row -- it's generated by the database. Excluding
+        // it here is what makes inserting a brand-new record possible at all.
+        $requiredFields = array_filter(
+            $allFields,
+            fn ($f) => ! $f['nullable'] && ! in_array($f['name'], $primaryKeys, true)
+        );
         $indexes = $connector->getIndexes($validated['table']);
         $quality ??= app(DataQualityService::class);
         $duplicateService = app(ImportDuplicateService::class);
+        $normalizer = app(ArabicTextNormalizer::class);
+
+        $matchKeyFields = $validated['match_key_fields'] ?? [];
+        $nameMatchFields = $duplicateService->detectNameMatchFields(
+            array_keys($fieldsByName),
+            $validated['name_match_fields'] ?? []
+        );
+        // Name matching needs a primary key to safely target the UPDATE later
+        // (never the name itself -- two different people can share a name).
+        // Without one we simply don't offer it; the row falls back to 'new'.
+        $nameMatchFields = ! empty($primaryKeys) ? $nameMatchFields : [];
+        $nameSnapshot = null; // lazily built: normalized full name -> candidate rows
 
         $dataRows = $this->readDataRows(
             $validated['stored_path'],
@@ -756,56 +909,128 @@ class ImportController extends Controller
             $existingSummary = null;
             $lookupColumns = [];
             $updateFields = [];
+            $matchedBy = null; // 'match_key' | 'identifier' | 'name'
+            $matchCandidates = [];
 
             if (empty($errors)) {
-                $lookupColumns = $duplicateService->resolveLookupColumns($mappedFields, $primaryKeys, $indexes);
-
+                $lookupColumns = $duplicateService->resolveExplicitKeyColumns($mappedFields, $matchKeyFields);
                 if (! empty($lookupColumns)) {
-                    $lookupSignature = json_encode($lookupColumns, JSON_UNESCAPED_UNICODE);
+                    $matchedBy = 'match_key';
+                } else {
+                    $lookupColumns = $duplicateService->resolveLookupColumns($mappedFields, $primaryKeys, $indexes);
+                    if (! empty($lookupColumns)) {
+                        $matchedBy = 'identifier';
+                    }
+                }
 
-                    if (isset($seenLookupRows[$lookupSignature])) {
+                $nameCandidates = null;
+                $normalizedName = null;
+                if (empty($lookupColumns) && ! empty($nameMatchFields)) {
+                    $normalizedName = $normalizer->normalizedJoin($mappedFields, $nameMatchFields);
+                    if ($normalizedName !== '') {
+                        $nameSnapshot ??= $this->buildNameSnapshot(
+                            $connector,
+                            $validated['table'],
+                            $nameMatchFields,
+                            $primaryKeys,
+                            $normalizer
+                        );
+                        $nameCandidates = $nameSnapshot[$normalizedName] ?? [];
+                        $matchedBy = 'name';
+                    }
+                }
+
+                // Both paths below share one "within-file first" rule: if an
+                // earlier row in this same upload already resolved to the same
+                // signature (same exact key, or same normalized name), merge
+                // against that in-memory row before ever touching the DB --
+                // this is what makes two rows for the same person inside one
+                // file behave the same way as two separate imports would.
+                $signature = $matchedBy === 'name'
+                    ? 'name:' . $normalizedName
+                    : ($matchedBy !== null ? json_encode($lookupColumns, JSON_UNESCAPED_UNICODE) : null);
+
+                $withinFile = null;
+                if ($signature !== null) {
+                    if (isset($seenLookupRows[$signature])) {
                         $withinFile = $duplicateService->classifyWithinFile(
                             $mappedFields,
-                            $seenLookupRows[$lookupSignature]['merged']
+                            $seenLookupRows[$signature]['merged']
                         );
                         if ($withinFile['status'] === 'duplicate') {
                             $status = 'duplicate';
                             $existingSummary = sprintf(
                                 'مكرَّر داخل الملف — نفس البيانات في الصف %d',
-                                $seenLookupRows[$lookupSignature]['index'] + 1
+                                $seenLookupRows[$signature]['index'] + 1
                             );
                         } elseif ($withinFile['status'] === 'conflict') {
                             $status = 'conflict';
                             $existingSummary = sprintf(
                                 'تعارض داخل الملف مع الصف %d',
-                                $seenLookupRows[$lookupSignature]['index'] + 1
+                                $seenLookupRows[$signature]['index'] + 1
                             );
                         } else {
                             foreach ($withinFile['update_fields'] as $field => $value) {
-                                $seenLookupRows[$lookupSignature]['merged'][$field] = $value;
+                                $seenLookupRows[$signature]['merged'][$field] = $value;
                             }
-                            $mappedFields = $seenLookupRows[$lookupSignature]['merged'];
+                            $mappedFields = $seenLookupRows[$signature]['merged'];
                         }
                     } else {
-                        $seenLookupRows[$lookupSignature] = [
-                            'index' => $index,
-                            'merged' => $mappedFields,
-                        ];
+                        $seenLookupRows[$signature] = ['index' => $index, 'merged' => $mappedFields];
                     }
+                }
 
-                    if ($status === 'new') {
+                if ($status === 'new') {
+                    if ($matchedBy === 'match_key' || $matchedBy === 'identifier') {
                         $existing = $connector->findExistingRecord($validated['table'], $lookupColumns);
                         $classification = $duplicateService->classify($mappedFields, $existing, $lookupColumns);
                         $status = $classification['status'];
                         $existingSummary = $classification['existing_summary'];
                         $updateFields = $classification['update_fields'];
+                        if ($status === 'conflict') {
+                            $matchCandidates = [[
+                                'match_key' => ! empty($primaryKeys) && $existing !== null
+                                    ? $this->extractPkKey($existing, $primaryKeys)
+                                    : $lookupColumns,
+                                'existing_fields' => $existing,
+                            ]];
+                        }
+                    } elseif ($matchedBy === 'name') {
+                        $count = count($nameCandidates);
+                        if ($count === 1) {
+                            $existing = $nameCandidates[0];
+                            $pkKey = $this->extractPkKey($existing, $primaryKeys);
+                            // The name field(s) were already used to find this match via
+                            // normalized comparison -- a differently-spelled-but-equivalent
+                            // name (hamza shape, extra spaces) must not now be flagged as a
+                            // raw-string "conflict". The stored spelling stays authoritative.
+                            $fieldsForClassification = array_diff_key($mappedFields, array_flip($nameMatchFields));
+                            $classification = $duplicateService->classify($fieldsForClassification, $existing, $pkKey);
+                            $status = $classification['status'];
+                            $existingSummary = $classification['existing_summary'];
+                            $updateFields = $classification['update_fields'];
+                            $lookupColumns = $pkKey; // execute() targets the update by primary key, never by name
+                            if ($status === 'conflict') {
+                                $matchCandidates = [['match_key' => $pkKey, 'existing_fields' => $existing]];
+                            }
+                        } elseif ($count > 1) {
+                            $status = 'needs_decision';
+                            $existingSummary = sprintf(
+                                'تطابق أكثر من سجل بالاسم نفسه (%d سجلات) — يحتاج قرارك',
+                                $count
+                            );
+                            $matchCandidates = array_map(
+                                fn ($c) => ['match_key' => $this->extractPkKey($c, $primaryKeys), 'existing_fields' => $c],
+                                $nameCandidates
+                            );
+                        }
                     }
                 }
             }
 
             if (! empty($errors)) {
                 $status = 'error';
-            } elseif (in_array($status, ['duplicate', 'conflict', 'merge'], true)) {
+            } elseif (in_array($status, ['duplicate', 'conflict', 'merge', 'needs_decision'], true)) {
                 // keep classified status
             } elseif (! empty($qualityWarnings)) {
                 $status = 'quality_warning';
@@ -822,10 +1047,71 @@ class ImportController extends Controller
                 'quality_warnings' => $qualityWarnings,
                 'lookup_columns' => $lookupColumns,
                 'update_fields' => $updateFields,
+                'matched_by' => $matchedBy,
+                'match_candidates' => $matchCandidates,
             ];
         }
 
         return [$rows, $connector, $primaryKeys, $allFields];
+    }
+
+    /**
+     * Fetch every row of the target table once and bucket it by normalized
+     * full name, so each import row can look up its candidates with a plain
+     * array access instead of a query per row. Fine for the moderate table
+     * sizes this tool targets; capped to avoid pulling in a huge table by
+     * mistake.
+     *
+     * @param string[] $nameMatchFields
+     * @param string[] $primaryKeys
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    private function buildNameSnapshot(
+        $connector,
+        string $table,
+        array $nameMatchFields,
+        array $primaryKeys,
+        ArabicTextNormalizer $normalizer
+    ): array {
+        $maxRows = 20000;
+        $total = min($connector->countRecords($table), $maxRows);
+        if ($total <= 0) {
+            return [];
+        }
+
+        $allRows = $connector->queryRecords($table, [], [], $total);
+
+        $buckets = [];
+        foreach ($allRows as $row) {
+            if ($this->extractPkKey($row, $primaryKeys) === []) {
+                continue; // can't safely target this row for a later update
+            }
+            $values = [];
+            foreach ($nameMatchFields as $field) {
+                $values[$field] = $row[$field] ?? null;
+            }
+            $normalized = $normalizer->normalizedJoin($values, $nameMatchFields);
+            if ($normalized === '') {
+                continue;
+            }
+            $buckets[$normalized][] = $row;
+        }
+
+        return $buckets;
+    }
+
+    /** @param string[] $primaryKeys @return array<string, string> */
+    private function extractPkKey(array $row, array $primaryKeys): array
+    {
+        $key = [];
+        foreach ($primaryKeys as $pk) {
+            if (! array_key_exists($pk, $row) || $row[$pk] === null) {
+                return [];
+            }
+            $key[$pk] = (string) $row[$pk];
+        }
+
+        return $key;
     }
 
     /**

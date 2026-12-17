@@ -324,6 +324,7 @@
 
 .main-content {
   flex: 1;
+  min-width: 0;
   padding-bottom: var(--space-xl);
 }
 
@@ -343,15 +344,63 @@
   border-top: 1px solid var(--border);
 }
 
-@media (max-width: 960px) {
-  .top-bar-nav {
-    display: none;
-  }
+/* ── Page navigation: a horizontal row of pill buttons, shared by every
+   page (sits directly above the Living Agent on Home). Wraps onto a second
+   line on narrow screens instead of needing a separate mobile drawer. ── */
+.page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: min(900px, calc(100% - 32px));
+  margin: var(--space-md) auto 0;
+  padding: 0;
+}
 
+.page-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.page-nav-link:hover {
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.page-nav-link.active {
+  background: linear-gradient(135deg, var(--primary), color-mix(in srgb, var(--primary) 55%, #0b1120));
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.page-nav-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+@media (max-width: 640px) {
   .top-bar-brand-title {
     max-width: 28vw;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .page-nav-link {
+    padding: 8px 14px;
+    font-size: 13px;
   }
 }
 

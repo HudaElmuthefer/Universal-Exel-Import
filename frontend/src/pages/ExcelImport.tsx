@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import ButtonSpinner from "../components/ButtonSpinner";
 import { tMessage, translateServer, useLanguage } from "../context/LanguageContext";
 import SplitColumnModal from "../components/SplitColumnModal";
+import { takePendingFile } from "../utils/pendingFile";
 import type {
   ExecuteResponse,
   FieldInfo,
@@ -10,10 +11,12 @@ import type {
   MappingDisambiguationContext,
   MappingChatContext,
   MappingValue,
+  MatchCandidate,
   PreviewResponse,
   PreviewRow,
   ProposeMappingResponse,
   QualityWarning,
+  RowDecision,
   SplitRule,
   SplitSuggestion,
   SuggestTableResponse,
@@ -45,6 +48,20 @@ function confidenceBadgeClass(confidence: number): string {
 
 function isImportableStatus(status: PreviewResponse["rows"][number]["status"]): boolean {
   return status === "new" || status === "quality_warning" || status === "merge";
+}
+
+/** Rows that need an explicit skip/create-new/merge choice before execute. */
+function isDecisionStatus(status: PreviewResponse["rows"][number]["status"]): boolean {
+  return status === "conflict" || status === "needs_decision";
+}
+
+function candidateLabel(candidate: MatchCandidate): string {
+  const fields = candidate.existing_fields ?? {};
+  const parts = Object.entries(fields)
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")
+    .slice(0, 4)
+    .map(([k, v]) => `${k}: ${v}`);
+  return parts.join(" — ");
 }
 
 export default function ExcelImport() {
@@ -85,12 +102,21 @@ export default function ExcelImport() {
     pending_split: false,
   });
 
+  // User-chosen identity columns for record matching (mapping step): an
+  // explicit key (employee number, national ID, ...) and/or which target
+  // field(s) hold the full name -- more than one means the name is split
+  // across columns (first/father/grandfather), joined in order.
+  const [matchKeyFields, setMatchKeyFields] = useState<string[]>([]);
+  const [nameMatchFields, setNameMatchFields] = useState<string[]>([]);
+
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [approvedCleanups, setApprovedCleanups] = useState<Record<string, string>>({});
   const [ignoredCleanups, setIgnoredCleanups] = useState<Set<string>>(new Set());
   const [expandedQualityRows, setExpandedQualityRows] = useState<Set<number>>(new Set());
+  // Per-row choice for a 'conflict'/'needs_decision' row, keyed by row_index.
+  const [rowDecisions, setRowDecisions] = useState<Record<number, RowDecision>>({});
 
   const [executing, setExecuting] = useState(false);
   const [result, setResult] = useState<ExecuteResponse | null>(null);
@@ -127,8 +153,17 @@ export default function ExcelImport() {
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (file) await processFile(file);
+  }
 
+  // Consume a file handed off by the Home page's Living Agent (drag-and-drop
+  // or its upload button) and kick off the same flow as a manual file pick.
+  useEffect(() => {
+    const pending = takePendingFile();
+    if (pending) void processFile(pending);
+  }, []);
+
+  async function processFile(file: File) {
     setChat((c) => [...c, { from: "user", text: `${t("ei.uploadedFile")}: ${file.name}` }]);
     setUploading(true);
     setError(null);
@@ -140,6 +175,9 @@ export default function ExcelImport() {
     setMappingChat([]);
     setMappingDisambiguation(null);
     setMappingChatContext({ last_excel_column: null, pending_split: false });
+    setMatchKeyFields([]);
+    setNameMatchFields([]);
+    setRowDecisions({});
     if (tableMode === "auto") {
       setTable("");
       setTableSuggestions(null);
@@ -585,7 +623,7 @@ export default function ExcelImport() {
 
   function previewRowClass(status: PreviewRow["status"], hasPendingWarnings: boolean): string {
     if (status === "duplicate") return "row-duplicate";
-    if (status === "conflict") return "row-error";
+    if (status === "conflict" || status === "needs_decision") return "row-error";
     if (status === "merge") return "row-quality";
     if (status === "error") return "row-error";
     if (status === "quality_warning" || hasPendingWarnings) return "row-quality";
@@ -599,6 +637,7 @@ export default function ExcelImport() {
     setApprovedCleanups({});
     setIgnoredCleanups(new Set());
     setExpandedQualityRows(new Set());
+    setRowDecisions({});
     try {
       const sheet = upload.sheets[sheetIndex];
       const resp = await api.post<PreviewResponse>("/import/preview", {
@@ -609,6 +648,8 @@ export default function ExcelImport() {
         sheet_index: sheetIndex,
         header_row: sheet.header_row,
         mapping,
+        match_key_fields: matchKeyFields,
+        name_match_fields: nameMatchFields,
       });
       setPreview(resp);
       setSelectedRows(new Set(resp.rows.filter((r) => isImportableStatus(r.status)).map((r) => r.row_index)));
@@ -640,7 +681,7 @@ export default function ExcelImport() {
     if (!upload || !systemId || !table || !preview) return;
 
     const duplicateCount = preview.summary.duplicate ?? 0;
-    const conflictCount = preview.summary.conflict ?? 0;
+    const conflictCount = (preview.summary.conflict ?? 0) + (preview.summary.needs_decision ?? 0);
     const mergeCount = preview.summary.merge ?? 0;
     const importableSelected = preview.rows.filter(
       (r) => selectedRows.has(r.row_index) && isImportableStatus(r.status)
@@ -684,9 +725,12 @@ export default function ExcelImport() {
         sheet_index: sheetIndex,
         header_row: sheet.header_row,
         mapping,
+        match_key_fields: matchKeyFields,
+        name_match_fields: nameMatchFields,
         confirm: true,
         selected_rows: [...selectedRows],
         approved_cleanups: cleanupPayload,
+        row_decisions: Object.values(rowDecisions),
       });
       setResult(resp);
       const completionText = tMessage(resp, lang) || `${t("ei.importCompleted")}: ${resp.created} ${t("ei.newRowsSuffix")}`;
@@ -930,6 +974,47 @@ export default function ExcelImport() {
             </tbody>
           </table>
 
+          <div className="card" style={{ marginTop: 16, marginBottom: 0 }}>
+            <h3 style={{ marginTop: 0 }}>{t("ei.matchKeysTitle")}</h3>
+            <p className="field-hint">{t("ei.matchKeysHint")}</p>
+            <div className="form-grid">
+              <div className="full-width">
+                <span className="field-label">{t("ei.matchKeyFieldsLabel")}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
+                  {targetFieldNames.map((f) => (
+                    <label key={f} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: "normal" }}>
+                      <input
+                        type="checkbox"
+                        checked={matchKeyFields.includes(f)}
+                        onChange={(e) =>
+                          setMatchKeyFields((prev) => (e.target.checked ? [...prev, f] : prev.filter((x) => x !== f)))
+                        }
+                      />
+                      {f}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="full-width">
+                <span className="field-label">{t("ei.nameMatchFieldsLabel")}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
+                  {targetFieldNames.map((f) => (
+                    <label key={f} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: "normal" }}>
+                      <input
+                        type="checkbox"
+                        checked={nameMatchFields.includes(f)}
+                        onChange={(e) =>
+                          setNameMatchFields((prev) => (e.target.checked ? [...prev, f] : prev.filter((x) => x !== f)))
+                        }
+                      />
+                      {f}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="chat-panel" style={{ marginTop: 16 }}>
             <strong>{t("mchat.title")}</strong>
             <p className="subtitle">{t("mchat.hint")}</p>
@@ -1020,6 +1105,20 @@ export default function ExcelImport() {
       {preview && (
         <div ref={previewRef} className="card" style={{ marginTop: 16 }}>
           <h2>{t("ei.previewTitle")}</h2>
+          <div className="import-actions-buttons" style={{ marginBottom: 8 }}>
+            <span className="badge badge-confidence-high">
+              {t("ei.summaryNew")}: {preview.summary.new}
+            </span>
+            <span className="badge badge-confidence-high">
+              {t("ei.summaryMerge")}: {preview.summary.merge ?? 0}
+            </span>
+            <span className="badge badge-confidence-low">
+              {t("ei.summaryNeedsDecision")}: {(preview.summary.conflict ?? 0) + (preview.summary.needs_decision ?? 0)}
+            </span>
+            <span className="badge badge-confidence-medium">
+              {t("ei.summaryNoChange")}: {preview.summary.duplicate}
+            </span>
+          </div>
           <p>
             {t("ei.newLabel")}: <strong>{preview.summary.new}</strong> — {t("ei.duplicateLabel")}:{" "}
             <strong>{preview.summary.duplicate}</strong> — {t("ei.errorLabel")}:{" "}
@@ -1034,6 +1133,12 @@ export default function ExcelImport() {
               <>
                 {" "}
                 — {t("ei.conflictLabel")}: <strong>{preview.summary.conflict}</strong>
+              </>
+            )}
+            {(preview.summary.needs_decision ?? 0) > 0 && (
+              <>
+                {" "}
+                — {t("ei.needsDecisionLabel")}: <strong>{preview.summary.needs_decision}</strong>
               </>
             )}
             {(preview.summary.quality_warning ?? 0) > 0 && (
@@ -1103,13 +1208,23 @@ export default function ExcelImport() {
                                   <span className="badge badge-verify">{t("ei.qualityWarningLabel")}</span>
                                 )}
                                 {r.status === "merge" && (
-                                  <span className="badge badge-confidence-high">{t("ei.mergeLabel")}</span>
+                                  <>
+                                    <span className="badge badge-confidence-high">{t("ei.mergeLabel")}</span>
+                                    {Object.keys(r.update_fields ?? {}).length > 0 && (
+                                      <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                                        {t("ei.willCompleteFields", { fields: Object.keys(r.update_fields ?? {}).join(sep) })}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                                 {r.status === "duplicate" && (
                                   <span className="badge badge-confidence-medium">{t("ei.duplicateLabel")}</span>
                                 )}
                                 {r.status === "conflict" && (
                                   <span className="badge badge-confidence-low">{t("ei.conflictLabel")}</span>
+                                )}
+                                {r.status === "needs_decision" && (
+                                  <span className="badge badge-confidence-low">{t("ei.needsDecisionLabel")}</span>
                                 )}
                                 {r.status === "error" && (
                                   <span className="badge badge-confidence-low">{t("ei.errorLabel")}</span>
@@ -1225,6 +1340,77 @@ export default function ExcelImport() {
                                       translateServer(raw, r.error_keys?.[i]?.key, r.error_keys?.[i]?.params, lang)
                                     )
                                     .join(", ")}
+                                </td>
+                              </tr>
+                            )}
+                            {isDecisionStatus(r.status) && (
+                              <tr key={`${r.row_index}-decision`} className="preview-quality-row">
+                                <td colSpan={gridColSpan}>
+                                  {r.existing_summary && <div style={{ marginBottom: 6 }}>{r.existing_summary}</div>}
+                                  {(r.match_candidates ?? []).length > 1 && (
+                                    <div style={{ marginBottom: 6 }}>
+                                      {t("ei.matchedCandidatesCount", { count: (r.match_candidates ?? []).length })}
+                                    </div>
+                                  )}
+                                  <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: "normal" }}>
+                                      <input
+                                        type="radio"
+                                        name={`decision-${r.row_index}`}
+                                        checked={(rowDecisions[r.row_index]?.action ?? "skip") === "skip"}
+                                        onChange={() =>
+                                          setRowDecisions((prev) => ({
+                                            ...prev,
+                                            [r.row_index]: { row_index: r.row_index, action: "skip" },
+                                          }))
+                                        }
+                                      />
+                                      {t("ei.decisionSkip")}
+                                    </label>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: "normal" }}>
+                                      <input
+                                        type="radio"
+                                        name={`decision-${r.row_index}`}
+                                        checked={rowDecisions[r.row_index]?.action === "create_new"}
+                                        onChange={() =>
+                                          setRowDecisions((prev) => ({
+                                            ...prev,
+                                            [r.row_index]: { row_index: r.row_index, action: "create_new" },
+                                          }))
+                                        }
+                                      />
+                                      {t("ei.decisionCreateNew")}
+                                    </label>
+                                    {(r.match_candidates ?? []).map((c, ci) => {
+                                      const current = rowDecisions[r.row_index];
+                                      const checked =
+                                        current?.action === "merge" &&
+                                        JSON.stringify(current.merge_target) === JSON.stringify(c.match_key);
+                                      return (
+                                        <label
+                                          key={ci}
+                                          style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: "normal" }}
+                                        >
+                                          <input
+                                            type="radio"
+                                            name={`decision-${r.row_index}`}
+                                            checked={checked}
+                                            onChange={() =>
+                                              setRowDecisions((prev) => ({
+                                                ...prev,
+                                                [r.row_index]: {
+                                                  row_index: r.row_index,
+                                                  action: "merge",
+                                                  merge_target: c.match_key,
+                                                },
+                                              }))
+                                            }
+                                          />
+                                          {t("ei.decisionMergePrefix")} {candidateLabel(c)}
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
                                 </td>
                               </tr>
                             )}

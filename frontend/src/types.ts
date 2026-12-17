@@ -224,17 +224,25 @@ export interface QualityWarning {
   issues: string[];
 }
 
+/** One existing record a 'conflict'/'needs_decision' row could be completed onto. */
+export interface MatchCandidate {
+  match_key: Record<string, string>;
+  existing_fields: Record<string, unknown> | null;
+}
+
 export interface PreviewRow {
   row_index: number;
   source_row: Record<string, string>;
   mapped_fields: Record<string, string | null>;
-  status: "new" | "duplicate" | "error" | "quality_warning" | "merge" | "conflict";
+  status: "new" | "duplicate" | "error" | "quality_warning" | "merge" | "conflict" | "needs_decision";
   errors: string[];
   error_keys?: { key: string; params: Record<string, string | number> }[];
   existing_summary?: string | null;
   quality_warnings?: QualityWarning[];
   lookup_columns?: Record<string, string>;
   update_fields?: Record<string, string>;
+  matched_by?: "match_key" | "identifier" | "name" | null;
+  match_candidates?: MatchCandidate[];
 }
 
 export interface PreviewResponse {
@@ -246,9 +254,17 @@ export interface PreviewResponse {
     quality_warning?: number;
     merge?: number;
     conflict?: number;
+    needs_decision?: number;
   };
   primary_keys: string[];
   target_fields?: FieldInfo[];
+}
+
+/** A per-row choice for a 'conflict'/'needs_decision' row at execute time. */
+export interface RowDecision {
+  row_index: number;
+  action: "skip" | "create_new" | "merge";
+  merge_target?: Record<string, string>;
 }
 
 export interface ExecuteResponse {

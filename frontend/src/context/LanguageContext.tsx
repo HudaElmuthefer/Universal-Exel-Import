@@ -199,6 +199,49 @@ const DICTIONARY: Record<string, { ar: string; en: string }> = {
   },
   "home.cardPermissionsAction": { ar: "إدارة الصلاحيات", en: "Manage access" },
 
+  // ---- living agent (home) ----
+  "agent.neuralActivity": { ar: "النشاط العصبي", en: "Neural Activity" },
+  "agent.inputStatus": { ar: "حالة الإدخال", en: "Input Status" },
+  "agent.readiness": { ar: "الجاهزية", en: "Readiness" },
+  "agent.state.idle.input": { ar: "بانتظار الإدخال", en: "Waiting for input" },
+  "agent.state.attention.input": { ar: "ملف يحوم فوق الصفحة...", en: "A file is hovering over the page..." },
+  "agent.state.receiving.input": { ar: "تم استلام الملف", en: "File received" },
+  "agent.state.analyzing.input": { ar: "جارٍ بدء التحليل...", en: "Starting analysis..." },
+  "agent.readiness.idle": { ar: "جاهز", en: "Ready" },
+  "agent.readiness.attention": { ar: "بانتظار الإفلات", en: "Awaiting drop" },
+  "agent.readiness.receiving": { ar: "تم الاستلام ✓", en: "Received ✓" },
+  "agent.readiness.analyzing": { ar: "جارٍ التجهيز", en: "Preparing" },
+  "agent.bubble.idle": {
+    ar: "أهلاً بك يا {name}! أسقط ملف الإكسل هنا في أي مكان من الصفحة، أو اختر طريقة الإدخال أدناه للبدء.",
+    en: "Welcome, {name}! Drop your Excel file anywhere on this page, or choose an input method below to get started.",
+  },
+  "agent.bubble.attention": {
+    ar: "أفلت الملف الآن لبدء التحليل...",
+    en: "Release the file now to start the analysis...",
+  },
+  "agent.bubble.receiving": {
+    ar: "تم استلام الملف! جارٍ تجهيزه...",
+    en: "File received! Getting it ready...",
+  },
+  "agent.bubble.analyzing": {
+    ar: "ممتاز! جارٍ نقلك إلى صفحة الاستيراد...",
+    en: "Great! Taking you to the import page...",
+  },
+  "agent.bubble.invalidFile": {
+    ar: "هذه الصيغة غير مدعومة ({name}). الصيغ المقبولة فقط: xlsx، xls، csv.",
+    en: "This file type isn't supported ({name}). Only xlsx, xls, and csv are accepted.",
+  },
+  "agent.uploadButton.title": { ar: "رفع ملف Excel", en: "Upload Excel File" },
+  "agent.uploadButton.subtitle": { ar: "xlsx، xls، csv", en: "xlsx, xls, csv" },
+  "agent.systemsButton.title": { ar: "اختيار النظام الهدف", en: "Choose Target System" },
+  "agent.systemsButton.subtitle": { ar: "سجّل أو حدّد نظاماً", en: "Register or select a system" },
+  "agent.askButton.title": { ar: "اسأل عن البيانات", en: "Ask About Data" },
+  "agent.askButton.subtitle": { ar: "بلغة طبيعية", en: "In plain language" },
+
+  // ---- sound toggle ----
+  "nav.muteSounds": { ar: "كتم أصوات الوكيل", en: "Mute agent sounds" },
+  "nav.unmuteSounds": { ar: "تشغيل أصوات الوكيل", en: "Unmute agent sounds" },
+
   // ---- common ----
   "common.loading": { ar: "جارٍ التحميل...", en: "Loading..." },
   "common.save": { ar: "حفظ", en: "Save" },
@@ -466,6 +509,31 @@ const DICTIONARY: Record<string, { ar: string; en: string }> = {
   "ei.ignoreCleanup": { ar: "تجاهل", en: "Ignore" },
   "ei.cleanupApplied": { ar: "تمت الموافقة على التنظيف", en: "Cleaning approved" },
   "ei.cleanupIgnored": { ar: "تم التجاهل", en: "Ignored" },
+
+  // ---- import duplicate / merge matching ----
+  "ei.matchKeysTitle": { ar: "مفاتيح المطابقة", en: "Match Keys" },
+  "ei.matchKeysHint": {
+    ar: "اختياري: حدّد عمود هوية فريد (رقم وظيفي، رقم هوية) ليُستخدم أولاً في مطابقة السجلات، وهو أدق من الاسم. بلا تحديد، تُطابق السجلات تلقائياً بالاسم الكامل بعد تطبيعه.",
+    en: "Optional: pick a unique identifier column (employee number, national ID) to match records first — more precise than the name. With none chosen, records are matched automatically by the normalized full name.",
+  },
+  "ei.matchKeyFieldsLabel": { ar: "أعمدة المفتاح (هوية فريدة)", en: "Key columns (unique identifier)" },
+  "ei.nameMatchFieldsLabel": {
+    ar: "حقول الاسم الكامل (اختر أكثر من حقل إن كان الاسم مقسَّماً)",
+    en: "Full-name field(s) (pick more than one if the name is split into parts)",
+  },
+  "ei.summaryNew": { ar: "جديد", en: "New" },
+  "ei.summaryMerge": { ar: "إكمال", en: "Complete" },
+  "ei.summaryNeedsDecision": { ar: "يحتاج قرارًا", en: "Needs decision" },
+  "ei.summaryNoChange": { ar: "بلا تغيير", en: "No change" },
+  "ei.needsDecisionLabel": { ar: "يحتاج قرار", en: "Needs decision" },
+  "ei.willCompleteFields": { ar: "سيُكمَّل: {fields}", en: "Will complete: {fields}" },
+  "ei.matchedCandidatesCount": {
+    ar: "تطابق {count} سجل — اختر إجراءً",
+    en: "{count} matching record(s) found — choose an action",
+  },
+  "ei.decisionSkip": { ar: "تخطّي", en: "Skip" },
+  "ei.decisionCreateNew": { ar: "إنشاء سجل جديد", en: "Create new record" },
+  "ei.decisionMergePrefix": { ar: "الإكمال على:", en: "Complete onto:" },
 
   // ---- column split ----
   "split.title": { ar: "تقسيم العمود", en: "Split Column" },
